@@ -1,0 +1,254 @@
+<script>
+let ADMIN_TOKEN='',STUDENTS=[],ROOM_OPTIONS=[],ROOM_EXPORT_DATA=[];
+const $=id=>document.getElementById(id);
+function notice(m,t=''){const n=$('notice');n.textContent=m;n.className='notice '+t;n.classList.remove('hidden');}
+function fail(e){notice(e&&e.message?e.message:String(e),'error');}
+function call(fn,args,ok){const r=google.script.run.withSuccessHandler(ok).withFailureHandler(fail);r[fn](...args);}
+function init(){
+ $('year').textContent=new Date().getFullYear();
+ if(VIEW==='admin'){$('publicMonitoringPanel').classList.add('hidden');$('monitoringNav').classList.remove('hidden');$('userName').textContent='Sekretariat';$('userRole').textContent='Akun Google terverifikasi';loadSavedViewerBase();call('getAdminData',[''],d=>{showAdmin(d);});}
+ else {$('monitoringNav').classList.add('hidden');$('publicMonitoringPanel').classList.toggle('hidden',VIEW!=='pengasuh');$('viewerSharePanel').classList.add('hidden'); $('roomNav').classList.add('hidden'); $('alumniNav').classList.add('hidden'); $('studentNav').classList.remove('hidden');$('userName').textContent=VIEW==='divisi'?'Akses Divisi':'Akses Pengasuh';$('userRole').textContent='Tampilan baca saja';call('getPublicData',[VIEW,VIEW_KEY],data=>{showPublic(data);}); }
+ document.querySelectorAll('.nav[data-view]').forEach(b=>b.addEventListener('click',()=>switchView(b.dataset.view)));
+
+ $('addBtn').addEventListener('click',()=>open('studentModal'));
+ ['closeModal','cancelModal'].forEach(x=>$(x).addEventListener('click',()=>close('studentModal')));
+ ['closeStatus','cancelStatus'].forEach(x=>$(x).addEventListener('click',()=>close('statusModal')));
+ $('studentForm').addEventListener('submit',save);
+ $('statusForm').addEventListener('submit',statusSave);
+ $('complexForm').addEventListener('submit',saveComplexForm);
+ $('roomForm').addEventListener('submit',saveRoomForm);
+ $('refreshAlumni').addEventListener('click',loadAlumni);
+ $('loadActivity').addEventListener('click',loadActivityRoster);$('saveActivity').addEventListener('click',saveActivityRoster);$('refreshMonitoring').addEventListener('click',refreshMonitoring);$('monitorMode').addEventListener('change',toggleMonitorFilters);
+ $('exportAlumni').addEventListener('click',exportAlumniCsv);
+ $('generateViewerLinks').addEventListener('click',generateViewerLinks);
+ $('rotateViewerLinks').addEventListener('click',rotateViewerLinks);
+ $('copyDivisionLink').addEventListener('click',()=>copyText($('divisionLink').value));
+ $('copyGuardianLink').addEventListener('click',()=>copyText($('guardianLink').value));
+ $('exportAllExcel').addEventListener('click',exportDirectoryExcel);
+ $('downloadRoomMap').addEventListener('click',downloadRoomMap);
+ $('downloadRoomMapAdmin').addEventListener('click',downloadRoomMap);
+ $('directorySearch').addEventListener('input',filterDirectory);
+ $('search').addEventListener('input',()=>call('searchStudents',[ADMIN_TOKEN,$('search').value],renderStudents));
+}
+function showAdmin(d){populateMonitorMonths();$('monitorYear').value='2027';refreshMonitoring();const ys=$('alumniYear');if(ys&&ys.options.length===1){const yr=new Date().getFullYear();for(let y=yr;y>=yr-30;y--){const o=document.createElement('option');o.value=String(y);o.textContent=String(y);ys.appendChild(o);}}$('dashboardView').classList.remove('hidden');$('studentsView').classList.add('hidden');renderDashboard(d.dashboard);STUDENTS=d.students;ROOM_OPTIONS=d.rooms||[];ROOM_EXPORT_DATA=buildAdminRoomExport(d);renderStudents(STUDENTS);$('publicDirectoryTools').classList.add('hidden');renderAdminRooms(d);switchView('dashboard');}
+function showPublic(d){
+ $('dashboardView').classList.remove('hidden');renderDashboard(d.dashboard);renderRooms(d.rooms||[]);
+ if(VIEW==='pengasuh'&&d.monitoring)renderPublicMonitoring(d.monitoring);
+ STUDENTS=d.students||[];ROOM_EXPORT_DATA=d.rooms||[];
+ $('studentNav').classList.remove('hidden');$('tools').classList.add('hidden');$('addBtn').classList.add('hidden');
+ $('actionHead').classList.add('hidden');$('publicDirectoryTools').classList.remove('hidden');
+ $('roomDirectory').classList.remove('hidden');
+ renderPublicStudents(STUDENTS);updateDirectoryCounts();
+ if(VIEW==='divisi'){ $('pageTitle').textContent='Daftar Santri';switchView('students'); }
+ else { $('pageTitle').textContent='Laporan Pengasuh';switchView('dashboard'); }
+}
+
+
+function renderPublicStudents(list){
+ const a=(list||[]).filter(s=>s.JENIS_KELAMIN==='L'||s.JENIS_KELAMIN==='P');
+ const male=a.filter(s=>s.JENIS_KELAMIN==='L').sort((x,y)=>String(x.NAMA_LENGKAP).localeCompare(String(y.NAMA_LENGKAP),'id'));
+ const female=a.filter(s=>s.JENIS_KELAMIN==='P').sort((x,y)=>String(x.NAMA_LENGKAP).localeCompare(String(y.NAMA_LENGKAP),'id'));
+ $('studentTableHead').innerHTML='<tr><th>No.</th><th>Nama Santri</th><th>NIS</th><th>Jenis Kelamin</th><th>HP Santri</th><th>Nama Wali</th><th>HP Wali</th><th>Kompleks / Kamar</th></tr>';
+ const section=(title,arr)=>`<tr class="section-row"><td colspan="8">${title} (${arr.length})</td></tr>`+(arr.length?arr.map((r,i)=>`<tr><td>${i+1}</td><td><b>${esc(r.NAMA_LENGKAP)}</b></td><td>${esc(r.NOMOR_INDUK||'—')}</td><td>${r.JENIS_KELAMIN==='L'?'Putra':'Putri'}</td><td>${esc(r.NO_WA_SANTRI||'—')}</td><td>${esc(r.NAMA_WALI||'—')}</td><td>${esc(r.WA_WALI||'—')}</td><td>${esc([r.KOMPLEK,r.NAMA_KAMAR].filter(Boolean).join(' / ')||'—')}</td></tr>`).join(''):'<tr><td colspan="8" class="empty">Belum ada santri.</td></tr>');
+ $('studentRows').innerHTML=section('SANTRI PUTRA',male)+section('SANTRI PUTRI',female)+`<tr class="section-row"><td colspan="8">JUMLAH SELURUH SANTRI AKTIF: ${a.length} (Putra ${male.length}; Putri ${female.length})</td></tr>`;
+}
+
+function updateDirectoryCounts(){
+ const a=(STUDENTS||[]).filter(s=>String(s.STATUS_SANTRI||'AKTIF')==='AKTIF');
+ $('directoryTotal').textContent=a.length;
+ $('directoryMale').textContent=a.filter(s=>s.JENIS_KELAMIN==='L').length;
+ $('directoryFemale').textContent=a.filter(s=>s.JENIS_KELAMIN==='P').length;
+}
+function filterDirectory(){
+ const q=String($('directorySearch').value||'').toLocaleLowerCase('id');
+ const filtered=(STUDENTS||[]).filter(s=>[s.NAMA_LENGKAP,s.NO_WA_SANTRI,s.NAMA_WALI,s.WA_WALI,s.KOMPLEK,s.NAMA_KAMAR].join(' ').toLocaleLowerCase('id').includes(q));
+ renderPublicStudents(filtered);
+}
+function exportDirectoryExcel(){
+ const all=(STUDENTS||[]).filter(s=>String(s.STATUS_SANTRI||'AKTIF')==='AKTIF');
+ const male=all.filter(s=>s.JENIS_KELAMIN==='L').sort((a,b)=>String(a.NAMA_LENGKAP||'').localeCompare(String(b.NAMA_LENGKAP||''),'id'));
+ const female=all.filter(s=>s.JENIS_KELAMIN==='P').sort((a,b)=>String(a.NAMA_LENGKAP||'').localeCompare(String(b.NAMA_LENGKAP||''),'id'));
+ if(!all.length){notice('Tidak ada data santri aktif untuk diunduh.','error');return;}
+ const escCell=v=>String(v??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+ const summary=`<table class="summary"><tbody><tr><th>Total santri aktif</th><td>${all.length}</td><th>Putra</th><td>${male.length}</td><th>Putri</th><td>${female.length}</td></tr></tbody></table>`;
+ const makeTable=(arr,label)=>`<h3>${label} (${arr.length} santri)</h3><table border="1"><thead><tr><th>No.</th><th>Nama Santri</th><th>NIS</th><th>Jenis Kelamin</th><th>HP Santri</th><th>Nama Wali</th><th>HP Wali</th><th>Kompleks</th><th>Kamar</th></tr></thead><tbody>${arr.map((r,i)=>`<tr><td>${i+1}</td><td>${escCell(r.NAMA_LENGKAP)}</td><td>${escCell(r.NOMOR_INDUK)}</td><td>${r.JENIS_KELAMIN==='L'?'Putra':'Putri'}</td><td>${escCell(r.NO_WA_SANTRI)}</td><td>${escCell(r.NAMA_WALI)}</td><td>${escCell(r.WA_WALI)}</td><td>${escCell(r.KOMPLEK)}</td><td>${escCell(r.NAMA_KAMAR)}</td></tr>`).join('')}</tbody></table>`;
+ const html=`<html><head><meta charset="utf-8"><style>@page{size:A4 landscape;margin:15mm}body{font-family:"Times New Roman",serif;font-size:12pt}h2{text-align:center;font-size:16pt}.summary{margin:12px 0 18px;border-collapse:collapse}.summary th,.summary td{border:1px solid #333;padding:6px 9px}.summary th{background:#eee}h3{font-size:13pt;margin:16px 0 7px}table{border-collapse:collapse;width:100%;font-family:"Times New Roman",serif;font-size:12pt}th,td{padding:5px;border:1px solid #333}</style></head><body><h2>DAFTAR SELURUH SANTRI AKTIF</h2>${summary}${makeTable(male,'SANTRI PUTRA')}${makeTable(female,'SANTRI PUTRI')}</body></html>`;
+ downloadExcelHtml(html,'Daftar_Seluruh_Santri_Aktif.xls');
+}
+function buildAdminRoomExport(d){
+ const complexes=d.complexes||[], rooms=d.rooms||[], students=(d.students||[]).filter(s=>String(s.STATUS_SANTRI)==='AKTIF');
+ return rooms.map(r=>{const c=complexes.find(x=>String(x.KOMPLEK_ID)===String(r.KOMPLEK_ID||r.GEDUNG_ID))||{};const occ=students.filter(st=>String(st.KOMPLEK)===String(c.NAMA_KOMPLEK)&&String(st.NAMA_KAMAR)===String(r.NAMA_KAMAR));return {KOMPLEK:c.NAMA_KOMPLEK||'Belum ditentukan',NAMA_KAMAR:r.NAMA_KAMAR||'',KAPASITAS:Number(r.KAPASITAS)||0,JUMLAH:occ.length,PENGHUNI:occ.map(x=>x.NAMA_LENGKAP)};});
+}
+function downloadRoomMap(){
+ const rooms=ROOM_EXPORT_DATA||[];if(!rooms.length){notice('Belum ada data pemetaan kamar untuk diunduh.','error');return;}
+ const groups={};rooms.forEach(r=>{const k=r.KOMPLEK||'Belum ditentukan';(groups[k]||(groups[k]=[])).push(r);});
+ const escCell=v=>String(v??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+ const totalRooms=rooms.length,totalOccupants=rooms.reduce((n,r)=>n+Number(r.JUMLAH||0),0);
+ const body=Object.keys(groups).sort().map(name=>{const list=groups[name].sort((a,b)=>String(a.NAMA_KAMAR).localeCompare(String(b.NAMA_KAMAR),'id'));const count=list.reduce((n,r)=>n+Number(r.JUMLAH||0),0);return `<h3>${escCell(name)} — ${count} penghuni</h3><table><thead><tr><th>No.</th><th>Nama Kamar</th><th>Kapasitas</th><th>Jumlah Penghuni</th><th>Nama Penghuni</th></tr></thead><tbody>${list.map((r,i)=>`<tr><td>${i+1}</td><td>${escCell(r.NAMA_KAMAR)}</td><td>${Number(r.KAPASITAS||0)}</td><td>${Number(r.JUMLAH||0)}</td><td>${(r.PENGHUNI||[]).map(escCell).join('<br>')||'—'}</td></tr>`).join('')}</tbody></table>`;}).join('');
+ const html=`<html><head><meta charset="utf-8"><style>@page{size:A4 landscape;margin:15mm}body{font-family:"Times New Roman",serif;font-size:12pt}h2{text-align:center;font-size:16pt}h3{font-size:13pt;margin:16px 0 7px}table{border-collapse:collapse;width:100%;font-family:"Times New Roman",serif;font-size:12pt;margin-bottom:12px}th,td{padding:6px;border:1px solid #333;text-align:left}th{background:#eee}.summary{margin:12px 0 18px}</style></head><body><h2>PEMETAAN KOMPLEKS DAN KAMAR SANTRI</h2><table class="summary"><tr><th>Total kamar</th><td>${totalRooms}</td><th>Total penghuni tercatat</th><td>${totalOccupants}</td></tr></table>${body}</body></html>`;
+ downloadExcelHtml(html,'Pemetaan_Kompleks_dan_Kamar.xls');
+}
+function downloadExcelHtml(html,filename){const blob=new Blob(['\ufeff'+html],{type:'application/vnd.ms-excel;charset=utf-8'});const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);}
+
+
+function switchView(v){
+ $('dashboardView').classList.toggle('hidden',v!=='dashboard');
+ $('studentsView').classList.toggle('hidden',v!=='students');
+ $('roomsView').classList.toggle('hidden',v!=='rooms');
+ $('alumniView').classList.toggle('hidden',v!=='alumni');
+ $('monitoringView').classList.toggle('hidden',v!=='monitoring');
+ document.querySelectorAll('.nav[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===v));
+ $('pageTitle').textContent=v==='dashboard'?(VIEW==='pengasuh'?'Laporan Pengasuh':'Dashboard'):v==='rooms'?'Pengaturan Hunian':v==='alumni'?'Laporan Alumni':v==='monitoring'?'Monitoring Keaktifan':'Direktori Santri';
+}
+function renderDashboard(d){$('total').textContent=d.total;$('active').textContent=d.active;$('alumni').textContent=d.alumni;$('candidate').textContent=d.calon;$('activePct').textContent=(d.total?Math.round(d.active/d.total*100):0)+'% dari seluruh data';$('male').textContent=d.male;$('female').textContent=d.female;$('genderTotal').textContent=d.total;$('donut').style.background=`conic-gradient(#397b60 0 ${d.malePct}%,#d7b65f ${d.malePct}% 100%)`;const max=Math.max(...d.trend.map(x=>x.count),1);$('trend').innerHTML=d.trend.length?d.trend.map(x=>`<div class="bar-item"><b>${x.count}</b><div class="bar" style="height:${Math.max(4,x.count/max*120)}px"></div><small>${x.period.slice(5)}/${x.period.slice(2,4)}</small></div>`).join(''):'<div class="empty">Belum ada rekaman jumlah santri bulanan. Rekam keaktifan terlebih dahulu pada menu Monitoring.</div>';const a=[['Aktif',d.active],['Alumni',d.alumni],['Calon',d.calon],['Cuti',d.cuti],['Nonaktif',d.nonaktif],['Keluar',d.keluar]];$('statusList').innerHTML=a.map(x=>`<div class="status-item"><b>${x[1]}</b><span>${x[0]}</span></div>`).join('');}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function renderStudents(a){
+ const male=a.filter(s=>s.JENIS_KELAMIN==='L').sort((x,y)=>String(x.NAMA_LENGKAP).localeCompare(String(y.NAMA_LENGKAP),'id'));
+ const female=a.filter(s=>s.JENIS_KELAMIN==='P').sort((x,y)=>String(x.NAMA_LENGKAP).localeCompare(String(y.NAMA_LENGKAP),'id'));
+ const other=a.filter(s=>!['L','P'].includes(s.JENIS_KELAMIN));
+ const row=s=>`<tr><td><b>${esc(s.NOMOR_INDUK||'')}</b></td><td>${esc(s.NAMA_LENGKAP)}</td><td>${s.JENIS_KELAMIN==='L'?'Laki-laki':s.JENIS_KELAMIN==='P'?'Perempuan':'—'}</td><td>${esc(s.NO_WA_SANTRI||'—')}</td><td>${esc(s.NAMA_WALI||'—')}</td><td>${esc(s.WA_WALI||'—')}</td><td>${esc((s.KOMPLEK||'')+(s.NAMA_KAMAR?' / '+s.NAMA_KAMAR:'' )||'—')}</td><td><span class="pill">${esc(s.STATUS_SANTRI||'')}</span></td><td>${VIEW==='admin'?`<button class="secondary" onclick="editStudent('${s.ID_SANTRI}')">Edit data</button> <button class="secondary" onclick="editStatus('${s.ID_SANTRI}')">Status</button><div class="assign-inline"><select id="room-${s.ID_SANTRI}"><option value="">Pilih kamar</option>${ROOM_OPTIONS.filter(r=>r.STATUS==='AKTIF'&&(!r.JENIS_KELAMIN||r.JENIS_KELAMIN===s.JENIS_KELAMIN)).map(r=>`<option value="${esc(r.KAMAR_ID)}" ${s.NAMA_KAMAR===r.NAMA_KAMAR?'selected':''}>${esc(r.NAMA_KAMAR)}</option>`).join('')}</select><button class="secondary" onclick="assignStudentRoom('${s.ID_SANTRI}')">Simpan kamar</button></div>`:'—'}</td></tr>`;
+ const section=(title,list)=>list.length?`<tr class="section-row"><td colspan="9">${title} (${list.length})</td></tr>${list.map(row).join('')}`:'';
+ $('studentRows').innerHTML=a.length?section('SANTRI PUTRA',male)+section('SANTRI PUTRI',female)+section('BELUM DIKATEGORIKAN',other):'<tr><td colspan="9" class="empty">Belum ada data santri.</td></tr>';
+}
+
+function editStudent(id){
+ call('getStudentForEdit',[ADMIN_TOKEN,id],p=>{
+   const f=$('studentForm'); f.reset();
+   Object.keys(p).forEach(k=>{if(f.elements[k]){if(f.elements[k].type==='checkbox')f.elements[k].checked=!!p[k];else f.elements[k].value=p[k]??'';}});
+   f.querySelector('input[name="id"]')?.remove();
+   const hidden=document.createElement('input');hidden.type='hidden';hidden.name='id';hidden.value=id;f.prepend(hidden);
+   $('studentModal').querySelector('h3').textContent='Edit Data Santri';
+    $('currentDocument').innerHTML=p.documentUrl?`<a href="${esc(p.documentUrl)}" target="_blank" rel="noopener">Buka dokumen tersimpan: ${esc(p.documentName||'dokumen')}</a>`:'';
+   open('studentModal');
+ });
+}
+function assignStudentRoom(id){
+ const sel=$('room-'+id); if(!sel||!sel.value){notice('Pilih kamar terlebih dahulu.','error');return;}
+ call('assignRoom',[ADMIN_TOKEN,id,sel.value],()=>{notice('Penempatan kamar berhasil diperbarui.','success');call('getAdminData',[ADMIN_TOKEN],showAdmin);});
+}
+
+function open(id){$(id).classList.remove('hidden')}function close(id){$(id).classList.add('hidden')}
+function save(e){
+ e.preventDefault();
+ const form=e.target, submitBtn=form.querySelector('button[type="submit"],button:not([type])');
+ const originalText=submitBtn?submitBtn.textContent:'Simpan';
+ if(submitBtn){submitBtn.disabled=true;submitBtn.textContent='Menyimpan data...';}
+ const finish=()=>{if(submitBtn){submitBtn.disabled=false;submitBtn.textContent=originalText;}};
+ const p=Object.fromEntries(new FormData(form).entries()); delete p.documentFile;
+ const file=$('documentFile')&&$('documentFile').files[0];
+ const submit=()=>google.script.run.withSuccessHandler(r=>{
+   finish();close('studentModal');form.reset();const old=form.querySelector('input[name="id"]');if(old)old.remove();
+   $('studentModal').querySelector('h3').textContent='Tambah Santri';$('currentDocument').textContent='';
+   notice('Data tersimpan. Nomor induk: '+r.nomorInduk,'success');
+   call('getAdminData',[''],showAdmin);
+ }).withFailureHandler(err=>{finish();fail(err);}).saveStudent(ADMIN_TOKEN,p);
+ if(file){
+   if(file.size>10*1024*1024){finish();notice('Ukuran dokumen maksimal 10 MB.','error');return;}
+   const reader=new FileReader();
+   reader.onload=()=>{p.documentUpload={name:file.name,mimeType:file.type,data:String(reader.result).split(',')[1]||''};submit();};
+   reader.onerror=()=>{finish();notice('Berkas gagal dibaca. Coba pilih ulang.','error');};
+   reader.readAsDataURL(file);
+ } else submit();
+}
+function editStatus(id){$('statusForm').elements.id.value=id;open('statusModal')}
+function statusSave(e){e.preventDefault();const f=e.target;call('changeStudentStatus',[ADMIN_TOKEN,f.elements.id.value,f.elements.status.value,f.elements.reason.value],()=>{close('statusModal');f.reset();notice('Status berhasil diperbarui.','success');call('getAdminData',[ADMIN_TOKEN],showAdmin);});}
+window.addEventListener('load',init);
+
+function renderRooms(rooms){
+ const root=$('publicRooms'); if(!root)return;
+ if(!rooms.length){root.innerHTML='<div class="empty">Belum ada data kamar. Sekretariat dapat mengaturnya melalui menu Hunian & Kamar.</div>';return;}
+ const groups={};rooms.forEach(r=>(groups[r.KOMPLEK||'Belum ditentukan']??=[]).push(r));
+ root.innerHTML=Object.keys(groups).sort().map(g=>`<div class="room-group"><h4>${esc(g)}</h4><div class="room-grid">${groups[g].map(r=>`<div class="room-card"><b>${esc(r.NAMA_KAMAR)}</b><small>${r.JUMLAH} / ${r.KAPASITAS} penghuni</small><div class="occupants">${(r.PENGHUNI||[]).map(n=>`<span>${esc(n)}</span>`).join('')||'<i>Belum ada penghuni tercatat</i>'}</div></div>`).join('')}</div></div>`).join('');
+}
+function renderAdminRooms(d){
+ const sel=$('complexSelect');
+ if(sel) sel.innerHTML=(d.complexes||[]).map(c=>`<option value="${esc(c.KOMPLEK_ID)}">${esc(c.NAMA_KOMPLEK)}</option>`).join('');
+ const root=$('adminRooms'); if(!root)return;
+ const comps=d.complexes||[], rooms=d.rooms||[], students=d.students||[];
+ root.innerHTML=comps.map(c=>`<div class="room-group"><h4>${esc(c.NAMA_KOMPLEK)} <small>(${c.JENIS_KELAMIN==='L'?'Putra':'Putri'})</small></h4><button class="secondary" onclick="editComplex('${esc(c.KOMPLEK_ID)}','${esc(c.NAMA_KOMPLEK)}','${esc(c.JENIS_KELAMIN)}','${esc(c.KETERANGAN||'')}')">Ubah kompleks</button><div class="room-grid">${rooms.filter(r=>String(r.KOMPLEK_ID||r.GEDUNG_ID)===String(c.KOMPLEK_ID)).map(r=>{
+ const occ=students.filter(st=>String(st.NAMA_KAMAR)===String(r.NAMA_KAMAR)&&String(st.KOMPLEK)===String(c.NAMA_KOMPLEK)&&String(st.STATUS_SANTRI)==='AKTIF');
+ const cap=Number(r.KAPASITAS)||0;
+ return `<div class="room-card"><b>${esc(r.NAMA_KAMAR)}</b><small>${occ.length} / ${cap} penghuni</small><div class="occupants">${occ.length?occ.map(st=>`<span>${esc(st.NAMA_LENGKAP)}</span>`).join(''):'<i>Belum ada penghuni</i>'}</div><button class="secondary" onclick="editRoom('${esc(r.KAMAR_ID)}','${esc(c.KOMPLEK_ID)}','${esc(r.NAMA_KAMAR)}','${esc(r.KAPASITAS||3)}','${esc(r.STATUS||'AKTIF')}')">Ubah kamar</button></div>`;
+ }).join('')||'<small>Belum ada kamar.</small>'}</div></div>`).join('');
+}
+function saveComplexForm(e){e.preventDefault();const p=Object.fromEntries(new FormData(e.target).entries());call('saveComplex',[ADMIN_TOKEN,p],()=>{notice('Kompleks berhasil disimpan.','success');e.target.reset();call('getAdminData',[ADMIN_TOKEN],showAdmin);});}
+function saveRoomForm(e){e.preventDefault();const p=Object.fromEntries(new FormData(e.target).entries());call('saveRoom',[ADMIN_TOKEN,p],()=>{notice('Kamar berhasil disimpan.','success');e.target.reset();call('getAdminData',[ADMIN_TOKEN],showAdmin);});}
+
+function editComplex(id,name,gender,note){const f=$('complexForm');f.elements.id.value=id;f.elements.name.value=name;f.elements.gender.value=gender;f.elements.note.value=note;switchView('rooms');}
+function editRoom(id,complexId,name,capacity,status){const f=$('roomForm');f.elements.id.value=id;f.elements.complexId.value=complexId;f.elements.name.value=name;f.elements.capacity.value=capacity;f.elements.status.value=status;switchView('rooms');}
+
+
+function loadSavedViewerBase(){
+  // URL viewer diisi manual oleh sekretariat.
+  // Tidak memanggil fungsi backend yang belum tersedia.
+  return;
+}
+function generateViewerLinks(){
+ const base=$('viewerBaseUrl').value.trim();
+ const b=$('generateViewerLinks');b.disabled=true;b.textContent='Menyimpan...';
+ google.script.run.withSuccessHandler(links=>{
+  b.disabled=false;b.textContent='Buat tautan akses';
+  $('viewerBaseUrl').value=links.base||base;
+  $('divisionLink').value=links.divisi;$('guardianLink').value=links.pengasuh;
+  $('viewerLinksResult').classList.remove('hidden');
+  notice('URL viewer tersimpan. Selanjutnya tombol Bagikan link di sidebar akan langsung menyalin tautan masing-masing.','success');
+ }).withFailureHandler(e=>{b.disabled=false;b.textContent='Buat tautan akses';fail(e);})
+ .getViewerLinksForBase(base);
+}
+function rotateViewerLinks(){
+ if(!confirm('Perbarui token? Semua tautan viewer lama akan tidak berlaku.'))return;
+ call('rotateViewerKeys',[],()=>{
+  notice('Token diperbarui. Klik Buat tautan akses kembali untuk menyegarkan tautan tersimpan.','success');
+  $('viewerLinksResult').classList.add('hidden');
+ });
+}
+function openSharePanel(role){
+ switchView('dashboard');
+ const panel=$('viewerSharePanel');panel.classList.remove('hidden');
+ panel.scrollIntoView({behavior:'smooth',block:'center'});
+ notice('Atur URL deployment VIEWER satu kali, lalu klik Buat tautan akses. Setelah tersimpan, tombol sidebar akan langsung menyalin link.','');
+ $('viewerBaseUrl').focus();
+}
+function copyText(value,successMessage){
+ if(!value){notice('Tautan belum tersedia. Atur URL deployment viewer terlebih dahulu.','error');return;}
+ const fallback=()=>{
+  const el=document.createElement('textarea');el.value=value;el.setAttribute('readonly','');
+  el.style.position='fixed';el.style.opacity='0';document.body.appendChild(el);el.select();el.setSelectionRange(0,el.value.length);
+  let ok=false;try{ok=document.execCommand('copy');}catch(e){}
+  el.remove();
+  if(ok)notice(successMessage||'Tautan berhasil disalin.','success');
+  else {notice('Browser tidak mengizinkan salin otomatis. Tautan ditampilkan agar dapat disalin manual.','error');window.prompt('Salin tautan berikut:',value);}
+ };
+ if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(value).then(()=>notice(successMessage||'Tautan berhasil disalin.','success')).catch(fallback);}
+ else fallback();
+}
+
+let ALUMNI_ROWS=[];
+function loadAlumni(){
+ const y=$('alumniYear').value;
+ call('getAlumniReport',[ADMIN_TOKEN,y],rows=>{
+   ALUMNI_ROWS=rows||[];$('alumniCount').textContent=ALUMNI_ROWS.length;
+   $('alumniRows').innerHTML=ALUMNI_ROWS.length?ALUMNI_ROWS.map(r=>`<tr><td>${esc(r.NOMOR_INDUK)}</td><td>${esc(r.NAMA_LENGKAP)}</td><td>${r.JENIS_KELAMIN==='L'?'Putra':r.JENIS_KELAMIN==='P'?'Putri':'—'}</td><td>${esc(r.TAHUN_MASUK)}</td><td>${esc(r.TANGGAL_ALUMNI||'')}</td></tr>`).join(''):'<tr><td colspan="5" class="empty">Belum ada alumni yang tercatat.</td></tr>';
+ });
+}
+function exportAlumniCsv(){
+ if(!ALUMNI_ROWS.length){notice('Tidak ada data alumni untuk diekspor.','error');return;}
+ const headers=['NOMOR_INDUK','NAMA_LENGKAP','JENIS_KELAMIN','TAHUN_MASUK','TANGGAL_ALUMNI','STATUS'];
+ const csv=[headers.join(','),...ALUMNI_ROWS.map(r=>headers.map(k=>'"'+String(r[k]??'').replace(/"/g,'""')+'"').join(','))].join('\\r\\n');
+ const blob=new Blob(['\\ufeff'+csv],{type:'text/csv;charset=utf-8;'});
+ const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='Laporan_Alumni.csv';a.click();URL.revokeObjectURL(url);
+}
+
+document.addEventListener('DOMContentLoaded',init);
+
+let ACTIVITY_ROWS=[];
+function populateMonitorMonths(){const m=$('monitorMonth');if(m&&m.options.length===0){for(let i=1;i<=12;i++){const v='2027-'+String(i).padStart(2,'0');const o=document.createElement('option');o.value=v;o.textContent=new Date(2027,i-1,1).toLocaleDateString('id-ID',{month:'long'});m.appendChild(o);}}}
+function loadActivityRoster(){const period=$('activityPeriod').value;if(!period||period<'2027-01'){notice('Rekam keaktifan dimulai Januari 2027.','error');return;}const b=$('loadActivity');b.disabled=true;b.textContent='Memuat...';call('getMonthlyRoster',[ADMIN_TOKEN,period],d=>{b.disabled=false;b.textContent='Muat daftar santri';ACTIVITY_ROWS=d.rows||[];renderActivityRows();$('activityMessage').textContent=d.exists?'Rekaman bulan ini sudah ada. Anda dapat meninjau atau memperbaikinya.':'Daftar awal diambil dari database induk. Periksa status sebelum menyimpan.';$('activityMessage').classList.remove('hidden');updateActivityCounts();});}
+function renderActivityRows(){const body=$('activityRows');$('activityRowCount').textContent=ACTIVITY_ROWS.length+' santri';body.innerHTML=ACTIVITY_ROWS.length?ACTIVITY_ROWS.map((r,i)=>`<tr><td>${i+1}</td><td>${esc(r.NAMA_LENGKAP)}</td><td>${r.JENIS_KELAMIN==='L'?'Putra':r.JENIS_KELAMIN==='P'?'Putri':'-'}</td><td>${esc([r.KOMPLEK,r.NAMA_KAMAR].filter(Boolean).join(' / ')||'—')}</td><td><select class="activity-status" data-index="${i}"><option value="AKTIF" ${r.STATUS_KEAKTIFAN==='AKTIF'?'selected':''}>Aktif</option><option value="BARU" ${r.STATUS_KEAKTIFAN==='BARU'?'selected':''}>Santri baru</option><option value="CUTI" ${r.STATUS_KEAKTIFAN==='CUTI'?'selected':''}>Cuti</option><option value="NONAKTIF" ${r.STATUS_KEAKTIFAN==='NONAKTIF'?'selected':''}>Tidak aktif</option><option value="KELUAR" ${r.STATUS_KEAKTIFAN==='KELUAR'?'selected':''}>Keluar</option></select></td></tr>`).join(''):'<tr><td colspan="5" class="empty">Tidak ada data santri pada database induk.</td></tr>';body.querySelectorAll('.activity-status').forEach(el=>el.addEventListener('change',e=>{ACTIVITY_ROWS[Number(e.target.dataset.index)].STATUS_KEAKTIFAN=e.target.value;updateActivityCounts();}));}
+function updateActivityCounts(){const a=ACTIVITY_ROWS;const count=s=>a.filter(x=>x.STATUS_KEAKTIFAN===s).length;$('activityActive').textContent=count('AKTIF')+count('BARU');$('activityNew').textContent=count('BARU');$('activityCuti').textContent=count('CUTI');$('activityInactive').textContent=count('NONAKTIF')+count('KELUAR');}
+function saveActivityRoster(){if(!ACTIVITY_ROWS.length){notice('Muat daftar santri terlebih dahulu.','error');return;}const b=$('saveActivity');b.disabled=true;b.textContent='Menyimpan...';call('saveMonthlyRoster',[ADMIN_TOKEN,$('activityPeriod').value,ACTIVITY_ROWS],r=>{b.disabled=false;b.textContent='Simpan rekaman bulanan';notice('Rekaman '+r.period+' tersimpan. '+r.saved+' data diproses.','success');refreshMonitoring();});}
+function toggleMonitorFilters(){const m=$('monitorMode').value;$('monitorSemester').classList.toggle('hidden',m!=='semester');$('monitorMonth').classList.toggle('hidden',m!=='month');}
+function refreshMonitoring(){const year=$('monitorYear').value||'2027',mode=$('monitorMode').value,period=mode==='month'?$('monitorMonth').value:mode==='semester'?year+'-'+$('monitorSemester').value:'';call('getMonitoringSummary',[ADMIN_TOKEN,year,mode,period],renderMonitoring);}
+function renderMonitoring(d){$('monitorActive').textContent=d.active||0;$('monitorMale').textContent=d.male||0;$('monitorFemale').textContent=d.female||0;$('monitorNew').textContent=d.newStudents||0;const arr=d.series||[],max=Math.max(...arr.map(x=>x.active),1);$('monitorTrend').innerHTML=arr.length?arr.map(x=>`<div class="bar-item"><b>${x.active}</b><div class="bar" style="height:${Math.max(4,x.active/max*120)}px"></div><small>${x.period.slice(5)}/${x.period.slice(2,4)}</small></div>`).join(''):'<div class="empty">Belum ada rekaman keaktifan untuk tahun/periode ini.</div>';}
+function renderPublicMonitoring(d){const root=$('publicMonitoringSummary');if(!root)return;const arr=d.series||[];root.innerHTML=`<div class="stats"><article class="stat"><span>Aktif pada rekaman terakhir</span><strong>${d.active||0}</strong><small>${esc(d.latestPeriod||'Belum direkam')}</small></article><article class="stat"><span>Putra</span><strong>${d.male||0}</strong></article><article class="stat"><span>Putri</span><strong>${d.female||0}</strong></article><article class="stat"><span>Santri baru</span><strong>${d.newStudents||0}</strong></article></div><div class="trend">${arr.length?arr.map(x=>`<div class="bar-item"><b>${x.active}</b><div class="bar" style="height:${Math.max(4,x.active/Math.max(...arr.map(y=>y.active),1)*110)}px"></div><small>${x.period.slice(5)}/${x.period.slice(2,4)}</small></div>`).join(''):'<div class="empty">Rekaman bulanan mulai Januari 2027 belum tersedia.</div>'}</div>`;}
+</script>
